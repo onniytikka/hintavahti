@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Formatting
+        run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
+      - name: Vet
+        run: go vet ./...
+      # -race finds data races, e.g. if the price cache were used without its lock.
+      - name: Test
+        run: go test -race -cover ./...
+
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - run: npm ci
+        working-directory: web
+      - name: Type-check and build
+        run: npm run build
+        working-directory: web
+
+  docker:
+    # Builds the real image and checks it answers, using the offline sample prices.
+    runs-on: ubuntu-latest
+    needs: [go, web]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build and start
+        run: |
+          docker build -t hintavahti .
+          docker run -d -p 8080:8080 -e PRICE_SOURCE=sample --name hv hintavahti
+          for i in $(seq 1 20); do curl -fs http://localhost:8080/api/health && break; sleep 1; done
+      - name: Smoke test
+        run: |
+          curl -fs "http://localhost:8080/api/cheapest?hours=3" | grep -q '"hours":3'
+          curl -fs http://localhost:8080/ | grep -q '<div id="root">'
+      - name: Logs on failure
+        if: failure()
+        run: docker logs hv
